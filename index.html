@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Car MR Test 0.6.1</title>
+<title>Car MR Test 0.6.2</title>
 <style>
 :root{color-scheme:dark;--bg:#101418;--panel:#1b2229;--ink:#e9eef2;--dim:#93a1ad;--acc:#ff8a2a;--ok:#4fd18b;--bad:#ff5a5a}
 *{box-sizing:border-box}
@@ -29,7 +29,7 @@ video{width:100%;border-radius:10px;background:#000}
 <body>
 <main>
   <h1>Car MR Test</h1>
-  <div class="v">Version 0.6.1 · Quest 3 + iPhone · passengers only</div>
+  <div class="v">Version 0.6.2 · Quest 3 + iPhone · passengers only</div>
 
   <!-- ROLE PICK -->
   <section id="pick">
@@ -69,7 +69,7 @@ video{width:100%;border-radius:10px;background:#000}
     </div>
     <div class="card">
       <b>Phone-sensor usability test</b> (passenger only)
-      <div class="v">Guided steps in the headset: parked, straight, turns, speed-ups/stops, normal ride. At each <b>check</b>, look or point through the middle of the windshield and press X (or FRONT). Takes about 10 minutes. Start here, or with a <b>left stick click</b> in mixed reality. Before starting: phone mounted firmly, connected, sensors on.</div>
+      <div class="v">Guided steps in the headset: parked, START DRIVING, straight, turns, speed-ups/stops, normal ride, STOP DRIVING. At each <b>check</b>, look or point through the middle of the windshield and press X (or FRONT). Takes about 10 minutes. Start here, or with a <b>left stick click</b> in mixed reality. Before starting: phone mounted firmly, connected, sensors on.</div>
       <button class="p" id="hTest">Run usability test</button>
       <div id="hTestRes" class="v"></div>
     </div>
@@ -128,7 +128,7 @@ video{width:100%;border-radius:10px;background:#000}
 <script type="module">
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
 
-const VERSION = '0.6.1';
+const VERSION = '0.6.2';
 const $ = id => document.getElementById(id);
 const PREFIX = 'hjcarmr-';
 const VEH = new Set(['car','truck','bus','motorcycle','bicycle','person']);
@@ -469,6 +469,10 @@ function startHeadset(){
     const tx = new THREE.CanvasTexture(c); tx.colorSpace = THREE.SRGBColorSpace;
     const m = new THREE.Mesh(new THREE.PlaneGeometry(0.09, 0.045), new THREE.MeshBasicMaterial({ map: tx, transparent: true }));
     m.position.set(x, -0.17, -0.45); m.rotation.set(-0.35, yawTilt, 0); camera.add(m);
+    const glow = new THREE.Mesh(new THREE.PlaneGeometry(0.104, 0.058), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 }));
+    glow.position.z = -0.002; glow.visible = false; m.add(glow); m.userData.glow = glow;
+    const hit = new THREE.Mesh(new THREE.PlaneGeometry(0.13, 0.07), new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide }));
+    m.add(hit);                                  // larger invisible target for pointing / pinching
     return m;
   }
   const quitBtn = makeBtn('QUIT', '#d93a3a', 0.21, -0.3);
@@ -485,13 +489,13 @@ function startHeadset(){
         const tip = h.joints?.['index-finger-tip'];
         if (!tip || !tip.visible) continue;
         tip.getWorldPosition(tipP); b.mesh.worldToLocal(tipP);
-        if (Math.abs(tipP.x) < 0.055 && Math.abs(tipP.y) < 0.035 && Math.abs(tipP.z) < 0.035) touching = true;
+        // generous box: a bit around the button, and from 4 cm in front to 9 cm behind it (a poke goes through)
+        if (Math.abs(tipP.x) < 0.07 && Math.abs(tipP.y) < 0.045 && tipP.z < 0.04 && tipP.z > -0.09) touching = true;
       }
-      b.mesh.material.color.set(touching ? 0xd0ffd0 : 0xffffff);
-      b.mesh.scale.setScalar(touching ? 0.92 : 1);
+      b.mesh.userData.glow.visible = touching;
       if (!touching) { b.at = null; continue; }
       b.at ??= now();
-      if (now() - b.at > 300) { b.at = Infinity; b.act(); }
+      if (now() - b.at > 120) { b.at = Infinity; b.act(); }
     }
   }
 
@@ -505,8 +509,8 @@ function startHeadset(){
       rayM.identity().extractRotation(c.matrixWorld);
       ray.ray.origin.setFromMatrixPosition(c.matrixWorld);
       ray.ray.direction.set(0, 0, -1).applyMatrix4(rayM);
-      if (ray.intersectObject(quitBtn).length) { quitApp(); return; }
-      if (ray.intersectObject(frontBtn).length) { markFront('look'); return; }
+      if (ray.intersectObject(quitBtn, true).length) { quitApp(); return; }
+      if (ray.intersectObject(frontBtn, true).length) { markFront('look'); return; }
       const hitT = ray.intersectObjects(hitTargets, false)[0];
       if (hitT) { const tr = S.trk.list.find(x => x.id === hitT.object.userData.trackId); if (tr) { toggleSelect(tr); return; } }
       const src = c.userData.src;
@@ -688,10 +692,12 @@ function startHeadset(){
   const STEPS = [
     { id: 'start',    title: 'Start (parked)', text: 'Car parked. Look (or point the right controller) through the MIDDLE of the windshield, then press X / FRONT.', start: true },
     { id: 'still',    title: '1 · Parked, sit still', text: 'Stay parked. Sit naturally and look around for 30 s.', dur: 30, endCheck: true },
+    { id: 'go',       title: 'START DRIVING', text: 'Tell the driver: START DRIVING. Press X / FRONT once the car is moving.', confirm: true },
     { id: 'straight', title: '2 · Drive straight', text: 'Drive straight (no turns) for about 1 minute.', dur: 60, endCheck: true },
     { id: 'turns',    title: '3 · Turns', text: 'Make turns, left and right. After each turn, once straight again, CHECK the windshield middle.', checks: 6 },
     { id: 'brake',    title: '4 · Speed up / stop', text: 'Firm speed-ups and stops (safely). CHECK after each one.', checks: 3 },
     { id: 'free',     title: '5 · Normal ride', text: 'Ride normally for 2 min. Look around, watch traffic. CHECK whenever you remember.', dur: 120 },
+    { id: 'stop',     title: 'STOP DRIVING', text: 'Driving part done. Tell the driver: STOP / pull over when safe. Press X / FRONT once parked.', confirm: true },
   ];
   const wrapD = d => ((d + 540) % 360) - 180;
   const tc = document.createElement('canvas'); tc.width = 1024; tc.height = 300;
@@ -713,6 +719,7 @@ function startHeadset(){
       T.base = { h, p, C: S.carYaw }; markFrontAt(L.yaw);
       log(`Test: front set (${L.src})`); advance(); return;
     }
+    if (st.confirm) { flash = now(); log('Test: ' + st.title); advance(); return; }   // start / stop driving: just confirm
     const dC = S.carYaw - T.base.C;                                   // car turned since start (°)
     const eRaw = wrapD(h - T.base.h);                                 // drift with no correction
     const eCorr = wrapD(h - T.base.h - T.gain * dC);                  // drift with the phone correction
@@ -750,7 +757,7 @@ function startHeadset(){
     const sxy = ck.reduce((a, c) => a + c.eRaw * c.dC, 0), sxx = ck.reduce((a, c) => a + c.dC * c.dC, 0);
     const gBest = sxx > 25 ? sxy / sxx : null;
     const eBest = gBest == null ? [] : moving.map(c => wrapD(c.eRaw - gBest * c.dC));
-    const per = STEPS.filter(x => !x.start).map(x => { const a = ck.filter(c => c.step === x.id);
+    const per = STEPS.filter(x => !x.start && !x.confirm).map(x => { const a = ck.filter(c => c.step === x.id);
       return { id: x.id, n: a.length, raw: mabs(a.map(c => c.eRaw)), corr: mabs(a.map(c => c.eCorr)) }; });
     const R = {
       when: new Date().toISOString(), version: VERSION, checks: ck.length, gainUsed: T.gain,
@@ -799,14 +806,14 @@ function startHeadset(){
     } else {
       const st = STEPS[T.i], left = st.dur ? Math.max(0, st.dur - (now() - T.stepT0) / 1000) : null;
       const nChk = T.checks.filter(c => c.step === st.id).length;
-      g.fillStyle = '#ffb35a'; g.font = 'bold 36px sans-serif';
-      g.fillText(`TEST ${st.title}` + (left != null && !T.waiting ? `   ${Math.ceil(left)} s` : '') + (st.checks ? `   checks ${nChk}/${st.checks}` : ''), 30, 22);
+      g.fillStyle = st.confirm ? (st.id === 'go' ? '#2ee07a' : '#ff6b6b') : '#ffb35a'; g.font = st.confirm ? 'bold 44px sans-serif' : 'bold 36px sans-serif';
+      g.fillText(`${st.confirm ? '' : 'TEST '}${st.title}` + (left != null && !T.waiting ? `   ${Math.ceil(left)} s` : '') + (st.checks ? `   checks ${nChk}/${st.checks}` : ''), 30, 22);
       g.fillStyle = '#e9eef2'; g.font = '30px sans-serif';
       wrapText(T.waiting ? 'Now CHECK: look / point through the middle of the windshield and press X / FRONT.' : st.text, 30, 80, 964, 40);
       const last = T.checks[T.checks.length - 1];
       g.fillStyle = '#93a1ad'; g.font = '24px sans-serif';
       g.fillText(last ? `Last check: no correction ${last.eRaw.toFixed(1)}° · corrected ${last.eCorr.toFixed(1)}° · car turned ${last.dC.toFixed(0)}°` : 'Check = X (points with the right controller) or FRONT button (uses your gaze)', 30, 222);
-      g.fillText('Left stick click = skip step', 30, 258);
+      g.fillText(st.confirm ? 'Left stick click also confirms' : 'Left stick click = skip step', 30, 258);
     }
     tTex.needsUpdate = true;
   }
