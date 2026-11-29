@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Car MR Test 0.6.3</title>
+<title>Car MR Test 0.6.4</title>
 <style>
 :root{color-scheme:dark;--bg:#101418;--panel:#1b2229;--ink:#e9eef2;--dim:#93a1ad;--acc:#ff8a2a;--ok:#4fd18b;--bad:#ff5a5a}
 *{box-sizing:border-box}
@@ -29,7 +29,7 @@ video{width:100%;border-radius:10px;background:#000}
 <body>
 <main>
   <h1>Car MR Test</h1>
-  <div class="v">Version 0.6.3 · Quest 3 + iPhone · passengers only</div>
+  <div class="v">Version 0.6.4 · Quest 3 + iPhone · passengers only</div>
 
   <!-- ROLE PICK -->
   <section id="pick">
@@ -70,7 +70,9 @@ video{width:100%;border-radius:10px;background:#000}
     <div class="card">
       <b>Phone-sensor usability test</b> (passenger only)
       <div class="v">Guided steps in the headset: parked, START DRIVING, straight, turns, speed-ups/stops, normal ride, STOP DRIVING. At each <b>check</b>, look or point through the middle of the windshield and press X (or FRONT). Takes about 10 minutes. Start here, or with a <b>left stick click</b> in mixed reality. Before starting: phone mounted firmly, connected, sensors on.</div>
+      <label style="display:block;margin:8px 0"><input type="checkbox" id="hTravel" style="width:auto;min-height:0;margin-right:8px">Travel Mode is ON for this test</label>
       <button class="p" id="hTest">Run usability test</button>
+      <button id="hTestDl">Download last test report (CSV)</button>
       <div id="hTestRes" class="v"></div>
     </div>
     <canvas id="hudPreview" width="1024" height="400"></canvas>
@@ -128,7 +130,7 @@ video{width:100%;border-radius:10px;background:#000}
 <script type="module">
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
 
-const VERSION = '0.6.3';
+const VERSION = '0.6.4';
 const $ = id => document.getElementById(id);
 const PREFIX = 'hjcarmr-';
 const VEH = new Set(['car','truck','bus','motorcycle','bicycle','person']);
@@ -220,6 +222,17 @@ function boxToAngular(b, q, hfovDeg, aspect){
            w: 2 * Math.atan(b.w * tx), h: 2 * Math.atan(b.h * ty), c: b.c, s: b.s, img: b };
 }
 const dirFromAngles = (az, el, out = new THREE.Vector3()) => out.set(-Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
+
+// ---------- usability test report as CSV (headset page and phone) ----------
+function downloadReport(R, extra){
+  const ck = (R.list && R.list.length ? R.list : extra) || [];
+  const lines = ['# Car MR usability test report', ...Object.entries(R).filter(([k]) => k !== 'per' && k !== 'list').map(([k, v]) => `# ${k},${v}`),
+    ...(R.per || []).map(p => `# step ${p.id},checks ${p.n},raw ${p.raw},corrected ${p.corr}`),
+    'step,t_s,source,head_tracking,controller_tracking,counted,car_turned_deg,drift_raw_deg,drift_corrected_deg,pitch_drift_deg,gaze_drift_deg,ray_drift_deg',
+    ...ck.map(c => [c.step, c.t, c.src, c.head ?? '', c.ctrl ?? '', c.valid == null ? '' : c.valid ? 1 : 0, c.dC, c.eRaw, c.eCorr, c.ePitch, c.eGaze ?? '', c.eRay ?? ''].join(','))];
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }));
+  a.download = `car-mr-test-${(R.when || new Date().toISOString()).slice(0,16).replace(/[:T]/g,'-')}.csv`; a.click();
+}
 
 // ---------- role pick ----------
 if (navigator.xr) navigator.xr.isSessionSupported('immersive-ar').then(ok => { $('pickHint').textContent = ok ? 'This device supports mixed reality — probably the headset.' : 'No mixed reality here — probably the phone.'; }).catch(()=>{});
@@ -442,11 +455,11 @@ function startHeadset(){
       `Tracks: ${S.trk.list.filter(x => x.ok).length} (+${S.trk.list.filter(x => !x.ok).length} new, ★${S.trk.list.filter(x => x.ok && x.props.selected).length})  boxes ${S.boxes.length}  FOV ${S.hfov}°`,
       `Correction: ${S.corrOn ? 'ON' : 'OFF'}  strength ${S.gain.toFixed(2)}`,
       `Car yaw ${(S.carYaw - S.carYaw0).toFixed(1)}°  rate ${S.carRate.toFixed(1)}°/s`,
-      `Head yaw ${S.headYaw.toFixed(1)}°`,
+      `Head yaw ${S.headYaw.toFixed(1)}°  tracking: head ${M.head} · ctrl ${M.ctrl}`,
       `GPS ${g ? (g.spd != null ? (g.spd * 2.237).toFixed(0) + ' mph' : '– mph') + '  ±' + f(g.acc && Math.round(g.acc)) + ' m' : '–'}`,
     ];
     hx.font = '22px sans-serif';
-    lines.forEach((l, i) => { hx.fillStyle = /FROZEN|FAILED|ERROR|AVATAR|NOT connected|: OFF/.test(l) ? '#ff6b6b' : '#e9eef2'; hx.fillText(l, 530, 34 + i * 36); });
+    lines.forEach((l, i) => { hx.fillStyle = /FROZEN|FAILED|ERROR|AVATAR|NOT connected|: OFF|LOST/.test(l) ? '#ff6b6b' : '#e9eef2'; hx.fillText(l, 530, 34 + i * 36); });
     hudTex.needsUpdate = true;
   }
 
@@ -706,27 +719,65 @@ function startHeadset(){
   testPanel.position.set(0, 0.15, -0.6); testPanel.rotation.x = 0.2; testPanel.renderOrder = 12; testPanel.visible = false; camera.add(testPanel);
   S.linkDrops = 0;
 
+  // ---------- tracking monitor: is the headset still giving us live head / controller poses? ----------
+  const M = { head: '–', ctrl: '–', hKey: '', hSame: 0, cKey: '', cSame: 0, frames: 0, headBad: 0 };
+  const qKey = o => [o.x, o.y, o.z, o.w].map(v => v.toFixed(5)).join();
+  function monitorTracking(frame){
+    const ref = renderer.xr.getReferenceSpace(), ses = renderer.xr.getSession();
+    if (!frame || !ref || !ses) { M.head = M.ctrl = '–'; return; }
+    const vp = frame.getViewerPose(ref);
+    M.frames++;
+    if (!vp) M.head = 'LOST';
+    else {
+      const k = qKey(vp.transform.orientation);
+      if (k === M.hKey) M.hSame ||= now(); else { M.hSame = 0; M.hKey = k; }
+      M.head = M.hSame && now() - M.hSame > 1000 ? 'FROZEN' : vp.emulatedPosition ? 'ROTATION ONLY' : 'OK';
+    }
+    if (M.head !== 'OK' && M.head !== 'ROTATION ONLY') M.headBad++;
+    const src = [...ses.inputSources].find(x => x.handedness === 'right' && x.gamepad && !x.hand);
+    if (!src) M.ctrl = 'none';
+    else {
+      const p = frame.getPose(src.targetRaySpace, ref);
+      if (!p) M.ctrl = 'LOST';
+      else {
+        const k = qKey(p.transform.orientation);
+        if (k === M.cKey) M.cSame ||= now(); else { M.cSame = 0; M.cKey = k; }
+        M.ctrl = M.cSame && now() - M.cSame > 1500 ? 'FROZEN' : p.emulatedPosition ? 'ROTATION ONLY' : 'OK';
+      }
+    }
+  }
+  const trackOk = st => st === 'OK' || st === 'ROTATION ONLY';
+  S.travel = store.get('travel') === '1';
+  $('hTravel').checked = S.travel;
+  $('hTravel').onchange = () => { S.travel = $('hTravel').checked; store.set('travel', S.travel ? '1' : '0'); };
+
   function startTest(){
     S.test = { i: 0, t0: now(), stepT0: now(), checks: [], base: null, waiting: false, done: false,
-               dropsAt0: S.linkDrops, detSum: 0, detN: 0, stillC0: null, stillC1: null, gain: S.gain };
+               dropsAt0: S.linkDrops, detSum: 0, detN: 0, stillC0: null, stillC1: null, gain: S.gain,
+               framesAt0: M.frames, headBadAt0: M.headBad };
     testPanel.visible = true; log('Usability test started'); drawTestPanel(true);
     S.conn?.open && S.conn.send({ t: 'testStart' });
   }
   function testCheck(how){
-    const T = S.test, st = STEPS[T.i], L = lookDir(how);
+    const T = S.test, st = STEPS[T.i], L = lookDir(how), G = lookDir('gaze'), Rr = lookDir('ray');
     const h = THREE.MathUtils.radToDeg(L.yaw), p = THREE.MathUtils.radToDeg(L.pitch);
+    const gz = THREE.MathUtils.radToDeg(G.yaw), ry = Rr.src === 'ray' ? THREE.MathUtils.radToDeg(Rr.yaw) : null;
     if (st.start) {
-      T.base = { h, p, C: S.carYaw }; markFrontAt(L.yaw);
-      log(`Test: front set (${L.src})`); advance(); return;
+      T.base = { h, p, C: S.carYaw, gz, ry }; markFrontAt(L.yaw); T.travel = S.travel;
+      log(`Test: front set (${L.src}), Travel Mode ${S.travel ? 'ON' : 'OFF'}, head ${M.head}, controller ${M.ctrl}`); advance(); return;
     }
     if (st.confirm) { flash = now(); log('Test: ' + st.title); advance(); return; }   // start / stop driving: just confirm
     const dC = S.carYaw - T.base.C;                                   // car turned since start (°)
     const eRaw = wrapD(h - T.base.h);                                 // drift with no correction
     const eCorr = wrapD(h - T.base.h - T.gain * dC);                  // drift with the phone correction
-    const c = { step: st.id, t: +((now() - T.t0) / 1000).toFixed(1), src: L.src, dC: +dC.toFixed(2), eRaw: +eRaw.toFixed(2), eCorr: +eCorr.toFixed(2), ePitch: +(p - T.base.p).toFixed(2) };
+    const used = L.src === 'ray' ? M.ctrl : M.head;                 // tracking of whatever did the aiming
+    const c = { step: st.id, t: +((now() - T.t0) / 1000).toFixed(1), src: L.src, head: M.head, ctrl: M.ctrl,
+      valid: trackOk(M.head) && trackOk(used),
+      dC: +dC.toFixed(2), eRaw: +eRaw.toFixed(2), eCorr: +eCorr.toFixed(2), ePitch: +(p - T.base.p).toFixed(2),
+      eGaze: +wrapD(gz - T.base.gz).toFixed(2), eRay: ry != null && T.base.ry != null ? +wrapD(ry - T.base.ry).toFixed(2) : null };
     T.checks.push(c); flash = now();
     S.conn?.open && S.conn.send({ t: 'chk', ...c });
-    log(`Check ${T.checks.length}: raw ${c.eRaw}°, corrected ${c.eCorr}°`);
+    log(`Check ${T.checks.length}: raw ${c.eRaw}°, corrected ${c.eCorr}° · head ${c.head} · controller ${c.ctrl}${c.valid ? '' : ' · NOT COUNTED'}`);
     if (T.waiting || (st.checks && T.checks.filter(x => x.step === st.id).length >= st.checks)) advance();
     drawTestPanel(true);
   }
@@ -752,7 +803,7 @@ function startHeadset(){
   const mabs = a => mean(a.map(Math.abs)), maxabs = a => a.length ? Math.max(...a.map(Math.abs)) : NaN;
   function finishTest(){
     const T = S.test; T.done = true;
-    const ck = T.checks, moving = ck.filter(c => c.step !== 'still');
+    const all = T.checks, ck = all.filter(c => c.valid), moving = ck.filter(c => c.step !== 'still');
     // best correction strength: least squares fit of raw drift against car turning
     const sxy = ck.reduce((a, c) => a + c.eRaw * c.dC, 0), sxx = ck.reduce((a, c) => a + c.dC * c.dC, 0);
     const gBest = sxx > 25 ? sxy / sxx : null;
@@ -766,10 +817,14 @@ function startHeadset(){
       gBest, bestMean: mabs(eBest), bestMax: maxabs(eBest),
       pitchMean: mabs(moving.map(c => c.ePitch)), pitchMax: maxabs(moving.map(c => c.ePitch)),
       gyroDrift: T.stillC0 != null && T.stillC1 != null ? (T.stillC1 - T.stillC0) * 2 : null,   // °/min over the 30 s still step
-      turned: maxabs(ck.map(c => c.dC)), drops: S.linkDrops - T.dropsAt0, detFps: T.detN ? T.detSum / T.detN : null, per,
+      turned: maxabs(all.map(c => c.dC)), drops: S.linkDrops - T.dropsAt0, detFps: T.detN ? T.detSum / T.detN : null, per,
+      travel: !!T.travel, invalid: all.length - ck.length,
+      headLostPct: M.frames > T.framesAt0 ? 100 * (M.headBad - T.headBadAt0) / (M.frames - T.framesAt0) : null,
+      list: all,
     };
+    R.checks = all.length;
     const best = Math.min(isNaN(R.corrMean) ? 99 : R.corrMean, isNaN(R.bestMean) ? 99 : R.bestMean);
-    R.verdict = !moving.length ? 'NOT ENOUGH CHECKS' : best < 3 ? 'GOOD' : best < 6 ? 'USABLE' : 'POOR';
+    R.verdict = !moving.length ? (R.invalid ? 'NO VALID CHECKS (tracking lost)' : 'NOT ENOUGH CHECKS') : best < 3 ? 'GOOD' : best < 6 ? 'USABLE' : 'POOR';
     T.result = R; store.set('lastTest', JSON.stringify(R)); showTestResult(R);
     S.conn?.open && S.conn.send({ t: 'res', r: R });
     log('Usability test finished: ' + R.verdict); drawTestPanel(true);
@@ -777,7 +832,8 @@ function startHeadset(){
   const f1 = v => v == null || isNaN(v) ? '–' : v.toFixed(1);
   function resultLines(R){
     return [
-      `RESULT: ${R.verdict}   (${R.checks} checks, car turned up to ${f1(R.turned)}°)`,
+      `RESULT: ${R.verdict}   (${R.checks} checks, ${R.invalid ?? 0} not counted · Travel Mode ${R.travel ? 'ON' : 'OFF'} · car turned up to ${f1(R.turned)}°)`,
+      `Head tracking lost or frozen ${f1(R.headLostPct)}% of the test`,
       `Drift, no correction:   avg ${f1(R.rawMean)}°  max ${f1(R.rawMax)}°`,
       `Drift, with correction (strength ${R.gainUsed.toFixed(2)}):  avg ${f1(R.corrMean)}°  max ${f1(R.corrMax)}°`,
       `Best strength ${R.gBest == null ? '– (turn more)' : R.gBest.toFixed(2)}:  avg ${f1(R.bestMean)}°  max ${f1(R.bestMax)}°`,
@@ -790,6 +846,7 @@ function startHeadset(){
     const d = document.createElement('div'); d.className = 'v'; d.textContent = 'Per step (avg drift raw → corrected): ' + R.per.map(p => `${p.id} ${f1(p.raw)}→${f1(p.corr)}° (${p.n})`).join(' · '); el.append(d);
   }
   { const r = store.get('lastTest'); if (r) try { showTestResult(JSON.parse(r)); } catch {} }
+  $('hTestDl').onclick = () => { const r = store.get('lastTest'); if (r) downloadReport(JSON.parse(r)); else log('No test result yet'); };
   let lastTP = 0;
   function drawTestPanel(force){
     const T = S.test; if (!T) return;
@@ -809,7 +866,11 @@ function startHeadset(){
       g.fillStyle = st.confirm ? (st.id === 'go' ? '#2ee07a' : '#ff6b6b') : '#ffb35a'; g.font = st.confirm ? 'bold 44px sans-serif' : 'bold 36px sans-serif';
       g.fillText(`${st.confirm ? '' : 'TEST '}${st.title}` + (left != null && !T.waiting ? `   ${Math.ceil(left)} s` : '') + (st.checks ? `   checks ${nChk}/${st.checks}` : ''), 30, 22);
       g.fillStyle = '#e9eef2'; g.font = '30px sans-serif';
-      wrapText(T.waiting ? 'Now CHECK: look / point through the middle of the windshield and press X / FRONT.' : st.text, 30, 80, 964, 40);
+      wrapText(T.waiting ? 'Now CHECK: look / point through the middle of the windshield and press X / FRONT.' : st.text + (st.start ? `  Travel Mode: ${S.travel ? 'ON' : 'OFF'} (right stick click to change)` : ''), 30, 80, 964, 40);
+      if (!trackOk(M.head) || (M.ctrl !== 'none' && !trackOk(M.ctrl))) {
+        g.fillStyle = '#ff5a5a'; g.fillRect(0, 196, 1024, 22); g.fillStyle = '#fff'; g.font = 'bold 20px sans-serif';
+        g.fillText(`TRACKING PROBLEM — head: ${M.head} · controller: ${M.ctrl}. Checks now are not counted.`, 30, 197);
+      }
       const last = T.checks[T.checks.length - 1];
       g.fillStyle = '#93a1ad'; g.font = '24px sans-serif';
       g.fillText(last ? `Last check: no correction ${last.eRaw.toFixed(1)}° · corrected ${last.eCorr.toFixed(1)}° · car turned ${last.dC.toFixed(0)}°` : 'Check = X (points with the right controller) or FRONT button (uses your gaze)', 30, 222);
@@ -847,6 +908,7 @@ function startHeadset(){
         if (Math.abs(lx) < 0.3) pb.stick = false;
       }
       if (h === 'left' && edge(4)) markFront('ray');   // X = mark car front (or a test check)
+      if (h === 'right' && edge(3) && S.test && STEPS[S.test.i].start) { S.travel = !S.travel; store.set('travel', S.travel ? '1' : '0'); $('hTravel').checked = S.travel; drawTestPanel(true); }
       if (h === 'left' && edge(3)) {                    // left stick click: start test / skip step / hide results
         if (!S.test) startTest(); else if (S.test.done) { testPanel.visible = false; S.test = null; }
         else { const st = STEPS[S.test.i]; if (st.start || st.confirm) testCheck('gaze'); else advance(); }
@@ -868,7 +930,7 @@ function startHeadset(){
     if (needRecenter && frame) { recenter(); needRecenter = false; }
     const corr = S.corrOn ? S.gain * THREE.MathUtils.degToRad(S.carYaw - S.carYaw0) : 0;
     pivot.rotation.y = baseYaw + corr;
-    updateReadout(); testTick();
+    monitorTracking(frame); updateReadout(); testTick();
     if (frame) { pollPads(renderer.xr.getSession()); checkFingerQuit(); }
     if (t - lastHud > 90) { drawHud(); lastHud = t; }
     if (t - lastSend > 100 && S.conn?.open) {
@@ -1118,14 +1180,7 @@ function startPhone(){
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
     a.download = `car-mr-log-${new Date().toISOString().slice(0,16).replace(/[:T]/g,'-')}.csv`; a.click();
   };
-  $('pTestDl').onclick = () => {
-    const R = P.result || {}, ck = P.checks || [];
-    const lines = ['# Car MR usability test report', ...Object.entries(R).filter(([k]) => k !== 'per').map(([k, v]) => `# ${k},${v}`),
-      ...(R.per || []).map(p => `# step ${p.id},checks ${p.n},raw ${p.raw},corrected ${p.corr}`),
-      'step,t_s,source,car_turned_deg,drift_raw_deg,drift_corrected_deg,pitch_drift_deg', ...ck.map(c => [c.step, c.t, c.src, c.dC, c.eRaw, c.eCorr, c.ePitch].join(','))];
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }));
-    a.download = `car-mr-test-${new Date().toISOString().slice(0,16).replace(/[:T]/g,'-')}.csv`; a.click();
-  };
+  $('pTestDl').onclick = () => downloadReport(P.result || {}, P.checks);
   $('pClear').onclick = () => { P.rows = []; $('pLogInfo').textContent = '0 rows logged'; };
 }
 </script>
