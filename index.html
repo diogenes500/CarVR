@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Car MR Test 0.6.5</title>
+<title>Car MR Test 0.6.6</title>
 <style>
 :root{color-scheme:dark;--bg:#101418;--panel:#1b2229;--ink:#e9eef2;--dim:#93a1ad;--acc:#ff8a2a;--ok:#4fd18b;--bad:#ff5a5a}
 *{box-sizing:border-box}
@@ -29,7 +29,7 @@ video{width:100%;border-radius:10px;background:#000}
 <body>
 <main>
   <h1>Car MR Test</h1>
-  <div class="v">Version 0.6.5 · Quest 3 + iPhone · passengers only</div>
+  <div class="v">Version 0.6.6 · Quest 3 + iPhone · passengers only</div>
 
   <!-- ROLE PICK -->
   <section id="pick">
@@ -131,7 +131,7 @@ video{width:100%;border-radius:10px;background:#000}
 <script type="module">
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
 
-const VERSION = '0.6.5';
+const VERSION = '0.6.6';
 const $ = id => document.getElementById(id);
 const PREFIX = 'hjcarmr-';
 const VEH = new Set(['car','truck','bus','motorcycle','bicycle','person']);
@@ -229,8 +229,8 @@ function downloadReport(R, extra){
   const ck = (R.list && R.list.length ? R.list : extra) || [];
   const lines = ['# Car MR usability test report', ...Object.entries(R).filter(([k]) => k !== 'per' && k !== 'list').map(([k, v]) => `# ${k},${v}`),
     ...(R.per || []).map(p => `# step ${p.id},checks ${p.n},raw ${p.raw},corrected ${p.corr}`),
-    'step,t_s,source,head_tracking,controller_tracking,counted,car_turned_deg,drift_raw_deg,drift_corrected_deg,pitch_drift_deg,gaze_drift_deg,ray_drift_deg',
-    ...ck.map(c => [c.step, c.t, c.src, c.head ?? '', c.ctrl ?? '', c.valid == null ? '' : c.valid ? 1 : 0, c.dC, c.eRaw, c.eCorr, c.ePitch, c.eGaze ?? '', c.eRay ?? ''].join(','))];
+    'step,t_s,source,head_tracking,controller_tracking,controller_lowlevel,counted,car_turned_deg,drift_raw_deg,drift_corrected_deg,pitch_drift_deg,gaze_drift_deg,ray_drift_deg',
+    ...ck.map(c => [c.step, c.t, c.src, c.head ?? '', c.ctrl ?? '', c.ctrlRaw ?? '', c.valid == null ? '' : c.valid ? 1 : 0, c.dC, c.eRaw, c.eCorr, c.ePitch, c.eGaze ?? '', c.eRay ?? ''].join(','))];
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }));
   a.download = `car-mr-test-${(R.when || new Date().toISOString()).slice(0,16).replace(/[:T]/g,'-')}.csv`; a.click();
 }
@@ -745,17 +745,19 @@ function startHeadset(){
       M.head = M.hSame && now() - M.hSame > 1000 ? 'FROZEN' : vp.emulatedPosition ? 'ROTATION ONLY' : 'OK';
     }
     if (M.head !== 'OK' && M.head !== 'ROTATION ONLY') M.headBad++;
-    const src = [...ses.inputSources].find(x => x.handedness === 'right' && x.gamepad && !x.hand);
-    if (!src) M.ctrl = 'none';
+    // Controller: use the same controller object that draws the pointer line (what you see working).
+    const rc = [0, 1].map(i => renderer.xr.getController(i)).find(c => c.userData.src?.handedness === 'right' && c.userData.src.gamepad && !c.userData.src.hand);
+    if (!rc) M.ctrl = 'none';
+    else if (!rc.visible) M.ctrl = 'LOST';
     else {
-      const p = frame.getPose(src.targetRaySpace, ref);
-      if (!p) M.ctrl = 'LOST';
-      else {
-        const k = qKey(p.transform.orientation);
-        if (k === M.cKey) M.cSame ||= now(); else { M.cSame = 0; M.cKey = k; }
-        M.ctrl = M.cSame && now() - M.cSame > 1500 ? 'FROZEN' : p.emulatedPosition ? 'ROTATION ONLY' : 'OK';
-      }
+      const k = qKey(rc.quaternion);
+      if (k === M.cKey) M.cSame ||= now(); else { M.cSame = 0; M.cKey = k; }
+      M.ctrl = M.cSame && now() - M.cSame > 1500 ? 'FROZEN' : 'OK';
     }
+    // Low-level reading, kept only for the report (it disagreed with what you saw in 0.6.5)
+    const src = rc?.userData.src;
+    if (!src) M.ctrlRaw = 'none';
+    else { try { const p = frame.getPose(src.targetRaySpace, ref); M.ctrlRaw = p ? (p.emulatedPosition ? 'ROTATION ONLY' : 'OK') : 'null'; } catch (e) { M.ctrlRaw = 'error ' + e.name; } }
   }
   const trackOk = st => st === 'OK' || st === 'ROTATION ONLY';
   S.travel = store.get('travel') === '1';
@@ -783,7 +785,7 @@ function startHeadset(){
     const eRaw = wrapD(h - T.base.h);                                 // drift with no correction
     const eCorr = wrapD(h - T.base.h - T.gain * dC);                  // drift with the phone correction
     const used = L.src === 'ray' ? M.ctrl : M.head;                 // tracking of whatever did the aiming
-    const c = { step: st.id, t: +((now() - T.t0) / 1000).toFixed(1), src: L.src, head: M.head, ctrl: M.ctrl,
+    const c = { step: st.id, t: +((now() - T.t0) / 1000).toFixed(1), src: L.src, head: M.head, ctrl: M.ctrl, ctrlRaw: M.ctrlRaw,
       valid: trackOk(M.head) && trackOk(used),
       dC: +dC.toFixed(2), eRaw: +eRaw.toFixed(2), eCorr: +eCorr.toFixed(2), ePitch: +(p - T.base.p).toFixed(2),
       eGaze: +wrapD(gz - T.base.gz).toFixed(2), eRay: ry != null && T.base.ry != null ? +wrapD(ry - T.base.ry).toFixed(2) : null };
