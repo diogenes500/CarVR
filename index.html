@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Car MR Test 0.6.0</title>
+<title>Car MR Test 0.6.1</title>
 <style>
 :root{color-scheme:dark;--bg:#101418;--panel:#1b2229;--ink:#e9eef2;--dim:#93a1ad;--acc:#ff8a2a;--ok:#4fd18b;--bad:#ff5a5a}
 *{box-sizing:border-box}
@@ -29,7 +29,7 @@ video{width:100%;border-radius:10px;background:#000}
 <body>
 <main>
   <h1>Car MR Test</h1>
-  <div class="v">Version 0.6.0 · Quest 3 + iPhone · passengers only</div>
+  <div class="v">Version 0.6.1 · Quest 3 + iPhone · passengers only</div>
 
   <!-- ROLE PICK -->
   <section id="pick">
@@ -128,7 +128,7 @@ video{width:100%;border-radius:10px;background:#000}
 <script type="module">
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
 
-const VERSION = '0.6.0';
+const VERSION = '0.6.1';
 const $ = id => document.getElementById(id);
 const PREFIX = 'hjcarmr-';
 const VEH = new Set(['car','truck','bus','motorcycle','bicycle','person']);
@@ -284,40 +284,77 @@ function startHeadset(){
   setInterval(() => { if (S.conn?.open) S.conn.send({ t: 'ping', ts: now() }); }, 2000);
 
   // camera
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const camScore = d => { const l = (d.label || '').toLowerCase();
+    if (/avatar|virtual|persona|front|user/.test(l)) return -10;          // avatar camera used for video calls
+    return (/passthrough|headset|environment|back|rear|world/.test(l) ? 5 : 0) + (/left/.test(l) ? 1 : 0); };
+  async function listCams(){
+    S.cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+    const txt = 'Cameras found: ' + (S.cams.length ? S.cams.map((d, i) => `${i+1}. ${d.label || 'unnamed'}${camScore(d) < 0 ? ' (avatar — skipped)' : ''}`).join(' · ') : 'none');
+    if (S.cams.length && S.cams.every(d => camScore(d) < 0)) {
+      S.camWarn = 'AVATAR ONLY: turn on Headset cameras';
+      $('hCamList').innerHTML = '<b class="bad">Only the avatar camera is available.</b> The browser does not have the <b>Headset cameras</b> permission. ' +
+        'Fix: tap the lock icon left of the address bar and set <b>Headset cameras</b> to Allow, or go to <b>Settings → Privacy &amp; safety → Browser</b> (or App permissions) and turn <b>Headset cameras</b> on. Then tap Restart app.<br>';
+      $('hCamList').append(txt);
+    } else { S.camWarn = ''; $('hCamList').textContent = txt; }
+    $('hCamNext').disabled = S.cams.length < 2;
+  }
+  const camSteps = [];
+  const camNote = m => { camSteps.push(m); log('Camera: ' + m); $('hCamInfo').textContent = camSteps.slice(-4).join(' → '); };
+
+  S.camBusy = false;
   $('hCam').onclick = async () => {
+    if (S.camBusy) return;                     // never open the camera twice at once
+    S.camBusy = true; camSteps.length = 0;
     try {
-      const first = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: 640, height: 480 } });
-      first.getTracks().forEach(t => t.stop());
-      S.cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
-      // Prefer the real passthrough cameras; avoid the virtual avatar camera used for video calls.
-      const score = d => { const l = (d.label || '').toLowerCase();
-        if (/avatar|virtual|persona|front|user/.test(l)) return -10;
-        return (/passthrough|headset|environment|back|rear|world/.test(l) ? 5 : 0) + (/left/.test(l) ? 1 : 0); };
+      await listCams();
+      if (!S.cams.some(d => d.label)) {        // no permission yet: ask once, then give the camera back before reopening
+        camNote('asking permission');
+        const probe = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: 640, height: 480 } });
+        probe.getTracks().forEach(t => t.stop());
+        await sleep(1000);
+        await listCams();
+      }
+      if (!S.cams.length) throw new Error('no cameras listed');
       const savedId = store.get('camId');
-      let pick = S.cams.findIndex(d => d.deviceId === savedId);
-      if (pick < 0) pick = S.cams.reduce((b, d, i) => score(d) > score(S.cams[b]) ? i : b, 0);
-      $('hCamList').textContent = 'Cameras found: ' + S.cams.map((d, i) => `${i+1}. ${d.label || 'unnamed'}${score(d) < 0 ? ' (avatar — skipped)' : ''}`).join(' · ');
-      if (S.cams.every(d => score(d) < 0)) {
-        S.camWarn = 'AVATAR ONLY: turn on Headset cameras';
-        $('hCamList').innerHTML = '<b class="bad">Only the avatar camera is available.</b> The browser does not have the <b>Headset cameras</b> permission. ' +
-          'Fix: tap the lock icon left of the address bar and set <b>Headset cameras</b> to Allow, or go to <b>Settings → Privacy &amp; safety → Browser</b> (or App permissions) and turn <b>Headset cameras</b> on. Then tap Restart app.<br>' + $('hCamList').textContent;
-      } else S.camWarn = '';
-      await openCam(pick);
-      $('hCamNext').disabled = S.cams.length < 2;
-    } catch (e) { $('hCamInfo').textContent = 'Camera failed: ' + e.name + ' — ' + e.message; }
+      // order: remembered camera, then best passthrough camera, then the other passthrough camera(s)
+      const order = S.cams.map((d, i) => i).filter(i => camScore(S.cams[i]) >= 0)
+        .sort((x, y) => (S.cams[y].deviceId === savedId) - (S.cams[x].deviceId === savedId) || camScore(S.cams[y]) - camScore(S.cams[x]));
+      if (!order.length) order.push(0);
+      let ok = false, last;
+      for (const i of order) { try { await openCam(i); ok = true; break; } catch (e) { last = e; } }
+      if (!ok) throw last;
+    } catch (e) {
+      camNote(`FAILED ${e.name}`);
+      $('hCamInfo').textContent = `Camera failed: ${e.name} — ${e.message}. Steps: ${camSteps.join(' → ')}` +
+        (e.name === 'NotReadableError' ? '. The headset reports the camera as busy: see the fixes in the chat, or tap Start camera again in a few seconds.' : '');
+    }
+    S.camBusy = false;
   };
   // Try to start the camera on load; works silently if permission was already granted.
-  (async () => {
-    try {
-      const devs = await navigator.mediaDevices.enumerateDevices();
-      if (devs.some(d => d.kind === 'videoinput' && d.label)) $('hCam').onclick();   // labels are only visible once allowed
-    } catch {}
-  })();
-  $('hCamNext').onclick = async () => { await openCam((S.camIdx + 1) % S.cams.length); store.set('camId', S.cams[S.camIdx].deviceId); };
+  (async () => { try { await listCams(); if (S.cams.some(d => d.label)) $('hCam').onclick(); } catch {} })();
+  $('hCamNext').onclick = async () => {
+    if (S.camBusy || !S.cams.length) return;
+    S.camBusy = true; camSteps.length = 0;
+    try { await openCam((S.camIdx + 1) % S.cams.length); store.set('camId', S.cams[S.camIdx].deviceId); }
+    catch (e) { $('hCamInfo').textContent = 'Camera failed: ' + e.name + ' — ' + e.message; }
+    S.camBusy = false;
+  };
   async function openCam(i){
-    S.stream?.getTracks().forEach(t => t.stop());
+    if (S.stream) { S.stream.getTracks().forEach(t => t.stop()); S.stream = null; await sleep(500); }
     S.camIdx = i;
-    S.stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: S.cams[i].deviceId }, width: 640, height: 480 } });
+    const id = { exact: S.cams[i].deviceId }, name = (S.cams[i].label || 'camera ' + (i + 1)).slice(0, 24);
+    // 30 fps default. Retry a busy camera a few times, then try without a size request.
+    const tries = [{ v: { deviceId: id, width: 640, height: 480 }, n: '640×480' }, { v: { deviceId: id }, n: 'default size' }];
+    let last;
+    for (const t of tries) {
+      for (let k = 0; k < 3; k++) {
+        try { S.stream = await navigator.mediaDevices.getUserMedia({ video: t.v }); break; }
+        catch (e) { last = e; camNote(`${name} ${t.n}: ${e.name}`); if (e.name !== 'NotReadableError') break; await sleep(1200); }
+      }
+      if (S.stream) break;
+    }
+    if (!S.stream) throw last;
     S.video.srcObject = S.stream; await S.video.play();
     // Camera frame rate from the decoder's frame counter. (The video-frame callback used before
     // stops firing in mixed reality on Quest, which froze detection.)
@@ -328,8 +365,8 @@ function startHeadset(){
       S.fpsPrev = { n, t, ct };
     }, 500);
     { const m = store.get('det'); if (m && m !== 'off' && S.detSrc === 'off') setDet(m); }
-    const s = S.stream.getVideoTracks()[0].getSettings();
-    $('hCamInfo').textContent = `Camera ${i+1}/${S.cams.length}: ${S.cams[i].label || 'unnamed'} · ${s.width}×${s.height}@${s.frameRate ?? '?'}`;
+    const st = S.stream.getVideoTracks()[0].getSettings();
+    $('hCamInfo').textContent = `Camera ${i+1}/${S.cams.length}: ${S.cams[i].label || 'unnamed'} · ${st.width}×${st.height}@${st.frameRate ? Math.round(st.frameRate) : '?'}` + (camSteps.length ? ` (after: ${camSteps.join(' → ')})` : '');
     if (S.detSrc === 'phone') startPhoneDet();
   }
 
