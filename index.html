@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Car MR Test 0.6.6</title>
+<title>Car MR Test 0.6.7</title>
 <style>
 :root{color-scheme:dark;--bg:#101418;--panel:#1b2229;--ink:#e9eef2;--dim:#93a1ad;--acc:#ff8a2a;--ok:#4fd18b;--bad:#ff5a5a}
 *{box-sizing:border-box}
@@ -29,7 +29,7 @@ video{width:100%;border-radius:10px;background:#000}
 <body>
 <main>
   <h1>Car MR Test</h1>
-  <div class="v">Version 0.6.6 · Quest 3 + iPhone · passengers only</div>
+  <div class="v">Version 0.6.7 · Quest 3 + iPhone · passengers only</div>
 
   <!-- ROLE PICK -->
   <section id="pick">
@@ -131,7 +131,7 @@ video{width:100%;border-radius:10px;background:#000}
 <script type="module">
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
 
-const VERSION = '0.6.6';
+const VERSION = '0.6.7';
 const $ = id => document.getElementById(id);
 const PREFIX = 'hjcarmr-';
 const VEH = new Set(['car','truck','bus','motorcycle','bicycle','person']);
@@ -519,6 +519,7 @@ function startHeadset(){
     const c = renderer.xr.getController(i);
     c.add(new THREE.Line(rayGeo, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5 })));
     c.addEventListener('connected', e => { c.userData.src = e.data; });
+    c.addEventListener('disconnected', () => { c.userData.src = null; });   // don't keep a stale controller around
     c.addEventListener('select', () => {
       rayM.identity().extractRotation(c.matrixWorld);
       ray.ray.origin.setFromMatrixPosition(c.matrixWorld);
@@ -664,11 +665,17 @@ function startHeadset(){
   let readText = '';
   function frontWorldYaw(){ return S.frontLocal == null ? null : wrapA(pivot.rotation.y + S.frontLocal); }
   function placeFront(){ const a = S.frontLocal ?? 0; front.position.set(-Math.sin(a) * 3, 0, -Math.cos(a) * 3); }
+  function rightController(){
+    const live = c => c.userData.src && c.userData.src.handedness === 'right' && c.userData.src.gamepad && !c.userData.src.hand
+      && [...(renderer.xr.getSession()?.inputSources || [])].includes(c.userData.src);
+    const cs = [0, 1].map(i => renderer.xr.getController(i)).filter(live);
+    return cs.find(c => c.visible) || cs[0] || null;      // prefer the one being drawn
+  }
   function lookDir(how){                       // radians; right-controller ray if asked and present, else gaze
     let yaw = THREE.MathUtils.degToRad(S.headYaw), pitch = THREE.MathUtils.degToRad(S.headPitch || 0), src = 'gaze';
     if (how === 'ray') {
-      const rc = [0, 1].map(i => renderer.xr.getController(i)).find(c => c.userData.src?.handedness === 'right' && c.userData.src.gamepad);
-      if (rc) { const d = new THREE.Vector3(0, 0, -1).applyQuaternion(rc.getWorldQuaternion(new THREE.Quaternion()));
+      const rc = rightController();
+      if (rc && rc.visible) { const d = new THREE.Vector3(0, 0, -1).applyQuaternion(rc.getWorldQuaternion(new THREE.Quaternion()));
         yaw = Math.atan2(-d.x, -d.z); pitch = Math.asin(Math.max(-1, Math.min(1, d.y))); src = 'ray'; }
     }
     return { yaw, pitch, src };
@@ -746,7 +753,7 @@ function startHeadset(){
     }
     if (M.head !== 'OK' && M.head !== 'ROTATION ONLY') M.headBad++;
     // Controller: use the same controller object that draws the pointer line (what you see working).
-    const rc = [0, 1].map(i => renderer.xr.getController(i)).find(c => c.userData.src?.handedness === 'right' && c.userData.src.gamepad && !c.userData.src.hand);
+    const rc = rightController();
     if (!rc) M.ctrl = 'none';
     else if (!rc.visible) M.ctrl = 'LOST';
     else {
